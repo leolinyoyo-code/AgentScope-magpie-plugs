@@ -263,6 +263,10 @@ function getRuntime({ cfgDir, pluginDir, api, log }) {
     } catch (e) {
       log("[tick] " + short(e))
     }
+    // 每次 tick 都尝试发布（publishPageState 内容不变时不写盘），让页面上的时间/状态保持新鲜
+    try {
+      publish()
+    } catch {}
   }
 
   const runtime = {
