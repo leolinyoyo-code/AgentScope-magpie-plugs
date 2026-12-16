@@ -251,15 +251,13 @@ function getRuntime({ cfgDir, pluginDir, api, log }) {
       // 定时签到：当天是否成功跑过（看 ledger）或内存里记过
       const today = beijingDayKey()
       const doneToday = Object.values(ledger).some((e) => e && e.dayKey === today && e.outcome !== "failed")
-      if (lastScheduledDay === today) return
-      if (doneToday) {
+      if (lastScheduledDay !== today && !doneToday && isDue(settings, Date.now(), lastScheduledDay)) {
         lastScheduledDay = today
-        return
+        log(`[scheduler] 到达 ${settings.at}（北京），开始每日签到`)
+        runAll({ trigger: "schedule" }).catch((e) => log("[scheduler] " + short(e)))
+      } else if (doneToday && lastScheduledDay !== today) {
+        lastScheduledDay = today
       }
-      if (!isDue(settings, Date.now(), lastScheduledDay)) return
-      lastScheduledDay = today
-      log(`[scheduler] 到达 ${settings.at}（北京），开始每日签到`)
-      runAll({ trigger: "schedule" }).catch((e) => log("[scheduler] " + short(e)))
     } catch (e) {
       log("[tick] " + short(e))
     }
