@@ -1,0 +1,38 @@
+{
+  "name": "magpie-agentscope",
+  "version": "0.1.0",
+  "description": "Magpie plugin for AgentScope Platform: account/password sign-in (multi-account), daily check-in (+1 contribution point), auto-claim gift campaigns and auto-redeem contribution points into Credits.",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "agentscope"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "magpie": {
+    "name": "AgentScope Platform",
+    "providers": {
+      "agentscope": {
+        "id": "agentscope",
+        "name": "AgentScope Platform",
+        "website": "https://platform.agentscope.io",
+        "api": "https://platform.agentscope.io"
+      }
+    }
+  }
+}
