@@ -1,80 +1,96 @@
-# magpie-agentscope
+# magpie-agentscope-tasks
 
-给 [magpie](https://usemagpie.ai) 用的 **AgentScope Platform**（<https://platform.agentscope.io>）插件：
+**AgentScope Platform 每日签到自动化插件 for [Magpie](https://usemagpie.ai/)**
 
-- 账号密码登录，支持多账号（每个账号单独保存登录态，自动续签轮换的 refresh token）
-- 每日自动签到：触发平台「每日登录 +1 贡献值」
-- 自动领取可领取的活动礼包（如 1024 程序员节 Credits 礼包）
-- 贡献值达到阈值时自动兑换成 Credits（**10 贡献值 = 100 Credits**）
-- 在 `magpie quota` 里显示 Credits 余额和可兑换贡献值
+复用你在 Magpie 中**已登录**的 AgentScope 账号（`plugin-auth.json` 里的 `agentscope*` 条目），每天定时执行：
 
-> 注意：AgentScope 没有「每日送 Credits」的活动，每日登录只给 **1 贡献值**（≈10 Credits）。
-> 本插件做的是每天自动拿到这 1 贡献值，并在攒够阈值（默认 10）时自动兑换。
+1. 用保存的账号密码**真正登录一次** → 平台记「每日登录 +1 贡献值」
+2. 核对贡献值流水确认 `daily_login` 已入账
+3. 自动领取所有可领取的活动礼包（如 1024 程序员节 Credits 礼包）
+4. 可兑换贡献值达到阈值时自动兑换成 Credits（**10 贡献值 = 100 Credits**，单次 10~5000）
+
+并提供本地看板、北京时间排程与 MCP 智能体工具。
+
+> 设计参考 [jichie/magpie-workbuddy-tasks](https://github.com/jichie/magpie-workbuddy-tasks)：
+> **不声明 provider**，不碰模型与对话链路，只做可信自动化；凭据只读 `plugin-auth.json`，
+> 回写 token 用原子写 + 写前复查，不会覆盖其它 provider / 其它账号。
 
 ## 安装
 
-```sh
+```bash
 magpie plugin add github:leolinyoyo-code/AgentScope-magpie-plugs
 ```
 
-本地开发时也可以直接加载目录：
+本地开发：
 
-```sh
+```bash
 magpie plugin add ./AgentScope-magpie-plugs
 ```
 
-## 登录（每个账号一次）
+安装后在 magpie「插件管理」里把本插件关掉再打开一次（或重启 magpie）以加载新版本。
+「供应商」列表里不会出现本插件，属预期行为。
 
-```sh
-magpie plugin login agentscope
-```
+## 前置条件
 
-会依次问「AgentScope 账号（邮箱）」和「密码」。再次执行同一命令并输入另一个邮箱即可添加第二个账号。
-
-登录信息（access / refresh token、邮箱、密码）保存在 magpie 的 `plugin-auth.json`（权限 0600）里。
-密码会存一份，用于每日签到时执行一次真正的登录——平台的「每日登录 +1」是在登录时记账的。
-
-## 打开每日签到开关
-
-在 magpie 界面里打开该供应商的「每日签到」开关；或手动编辑 `~/.config/magpie/settings.json`，在 `pluginCheckins` 里加上：
+magpie 里已经登录过至少一个 AgentScope 账号。账号条目形如：
 
 ```json
-"pluginCheckins": {
-  "agentscope": true
+"agentscope":        { "type": "oauth", "accountId": "you@example.com", "email": "...", "password": "...", "access": "...", "refresh": "...", "expires": 0 }
+"agentscope#33j515": { ... 第二个账号 ... }
+```
+
+本插件只读取 `agentscope` 与 `agentscope#*` 这些键，其它 provider 的条目一律不动。
+
+## 看板
+
+默认 `http://127.0.0.1:4391/`（只绑回环，无鉴权，靠网络边界）。
+可用插件选项改端口：
+
+```bash
+magpie plugin options magpie-agentscope-tasks '{"port":"4391","listenAddress":""}'
+```
+
+看板里可以：
+- 看每个账号今天是否已签到、Credits 余额、可兑换贡献值
+- 点「立即签到」手动跑一轮
+- 改排程时间（北京时间 HH:MM）、兑换阈值、是否自动兑换 / 自动领礼包
+- 看最近签到记录
+
+## 定时签到
+
+守护进程每 30 秒检查一次：到了北京时间 `settings.at`（默认 `09:00`）且当天还没成功跑过，就对每个账号依次签到（账号之间间隔 `gapMs`，默认 1500ms）。
+当天已成功签到过的账号不会重复跑（重启也不重跑）；失败的账号当天再触发会重试。
+
+设置文件：`<magpie配置目录>/agentscope-tasks/state/settings.json`
+
+```json
+{
+  "enabled": true,
+  "at": "09:00",
+  "redeemThreshold": 10,
+  "autoRedeem": true,
+  "autoClaimCampaigns": true,
+  "gapMs": 1500
 }
 ```
 
-签到时间由 magpie 的 `checkinAt` 设置控制（默认 09:00 北京时间）：
-
-```sh
-magpie settings set checkinAt 09:00
-```
-
-## 插件选项（阈值等）
-
-选项通过 `magpie plugin options` 设置（**整体替换**，所以每次请给出完整对象）；名字用 `magpie plugin list` 里显示的那个（github 安装一般是 `AgentScope-magpie-plugs`，或直接用完整 spec `github:leolinyoyo-code/AgentScope-magpie-plugs`）：
-
-```sh
-magpie plugin options AgentScope-magpie-plugs '{"redeemThreshold": 10, "autoRedeem": true, "autoClaimCampaigns": true}'
-```
-
-| 选项 | 默认 | 说明 |
+| 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `redeemThreshold` | `10` | 可兑换贡献值达到该值（且不低于平台单次最低值 `redeem_min`）时自动兑换；兑换数量取 `min(可兑换贡献值, 今日剩余额度, redeem_max)` |
+| `enabled` | `true` | 是否开启每日定时签到 |
+| `at` | `"09:00"` | 每天签到时间（北京时间） |
+| `redeemThreshold` | `10` | 可兑换贡献值达到该值（且不低于平台 `redeem_min`）时自动兑换；兑换数量取 `min(可兑换贡献值, 今日剩余额度, redeem_max)` |
 | `autoRedeem` | `true` | 是否自动兑换贡献值为 Credits |
 | `autoClaimCampaigns` | `true` | 是否自动领取可领取的活动礼包 |
+| `gapMs` | `1500` | 账号之间的最小间隔（毫秒，≥200） |
 
-查看当前选项：
+## MCP 智能体工具
 
-```sh
-magpie plugin options AgentScope-magpie-plugs
-```
-
-## 查看额度
-
-```sh
-magpie quota
-```
+| 工具 | 说明 |
+| --- | --- |
+| `agentscope_tasks_status` | 查看账号、今天是否已签到、余额、排程设置 |
+| `agentscope_tasks_run` | 立即对所有账号（或指定 `acctKey`）跑一轮签到 |
+| `agentscope_tasks_history` | 查看最近签到记录 |
+| `agentscope_tasks_settings` | 查看或修改设置（enabled / at / redeemThreshold / autoRedeem / autoClaimCampaigns） |
 
 ## 平台接口
 
@@ -82,27 +98,39 @@ magpie quota
 | --- | --- |
 | 登录 | `POST /api/v1/auth/login {account, password}` |
 | 续签 | `POST /api/v1/auth/refresh {refreshToken}`（refresh token 每次轮换） |
-| 用户信息 | `GET /api/v1/auth/userinfo` |
 | Credits / 可兑换贡献值 | `GET /api/v1/users/me/credits` |
 | 活动礼包 | `GET /api/v1/users/me/credits/campaigns`、`POST /api/v1/users/me/credits/campaigns/{code}/claim` |
 | 兑换 | `POST /api/v1/users/me/credits/redeem {amount}` |
 | 贡献值流水（核对 daily_login） | `GET /api/v1/community/me/contribution/events?page=1&page_size=20` |
 
-## 开发 / 测试
+## 目录结构
 
-```sh
-node --test test/*.test.mjs
+```
+index.mjs          插件入口：tool 钩子 + 守护进程生命周期（不声明 provider）
+daemon.mjs         本地守护进程：HTTP API + 看板静态页 + 每日排程
+lifecycle.mjs      ensureDaemon / shutdownDaemon / 状态目录 / 健康探测
+engine/api.mjs     AgentScope 平台 HTTP 客户端
+engine/accounts.mjs 只读 plugin-auth.json 的 agentscope* 账号
+engine/store.mjs   plugin-auth.json 原子回写（只改 token 字段，写前复查）
+engine/runner.mjs  单账号签到执行器（登录 / 核对 / 领礼包 / 兑换）
+dashboard/         独立看板（index.html / app.js / style.css）
+page/              magpie 插件入口卡（沙箱 iframe）
+tests/             node --test 单元测试
 ```
 
-沙箱里试跑（不影响日常 magpie）：
+## 开发 / 测试
 
-```sh
-sb=$(mktemp -d)
-m() { env HOME=$sb XDG_CONFIG_HOME=$sb/.config XDG_CACHE_HOME=$sb/.cache MAGPIE_ADDR=127.0.0.1:3499 magpie "$@"; }
-m plugin add ./AgentScope-magpie-plugs
-m plugin --json
-m plugin login agentscope
-m quota
+```bash
+node --test tests/*.test.mjs
+```
+
+沙箱冒烟（用假账号，不碰真实凭据）：
+
+```bash
+mkdir -p /tmp/ag/cfg /tmp/ag/state
+echo '{"agentscope":{"accountId":"a@x.com","email":"a@x.com","password":"p","access":"","refresh":""}}' > /tmp/ag/cfg/plugin-auth.json
+node daemon.mjs --cfg /tmp/ag/cfg --state /tmp/ag/state --port 4391
+curl http://127.0.0.1:4391/api/state
 ```
 
 ## License

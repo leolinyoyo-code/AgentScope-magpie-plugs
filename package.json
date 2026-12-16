@@ -1,17 +1,21 @@
 {
-  "name": "magpie-agentscope",
+  "name": "magpie-agentscope-tasks",
   "version": "0.1.0",
-  "description": "Magpie plugin for AgentScope Platform: account/password sign-in (multi-account), daily check-in (+1 contribution point), auto-claim gift campaigns and auto-redeem contribution points into Credits.",
+  "description": "AgentScope Platform 每日签到自动化：复用 magpie 已登录账号，定时触发每日登录（贡献值 +1）、自动领活动礼包、按阈值自动兑换 Credits；本地看板 + MCP 工具。",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
   "files": [
     "index.mjs",
-    "src",
+    "daemon.mjs",
+    "lifecycle.mjs",
+    "engine",
+    "dashboard",
+    "page",
     "README.md"
   ],
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test tests/*.test.mjs"
   },
   "keywords": [
     "magpie",
@@ -25,14 +29,16 @@
     "node": ">=22.19.0"
   },
   "magpie": {
-    "name": "AgentScope Platform",
-    "providers": {
-      "agentscope": {
-        "id": "agentscope",
-        "name": "AgentScope Platform",
-        "website": "https://platform.agentscope.io",
-        "api": "https://platform.agentscope.io"
-      }
+    "maxConcurrency": 1,
+    "page": {
+      "title": "AgentScope 每日签到",
+      "file": "page/index.html",
+      "titles": { "zh": "AgentScope 每日签到", "en": "AgentScope Daily Check-in" }
+    },
+    "permissions": [],
+    "options": {
+      "port": "",
+      "listenAddress": ""
     }
   }
 }

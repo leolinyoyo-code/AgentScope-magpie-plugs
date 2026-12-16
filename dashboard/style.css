@@ -1,0 +1,74 @@
+:root {
+  --bg: #f6f7f9;
+  --fg: #1f2328;
+  --muted: #6b7280;
+  --card: #ffffff;
+  --border: #e5e7eb;
+  --accent: #2563eb;
+  --green: #16a34a;
+  --red: #dc2626;
+  --blue: #2563eb;
+  --gray: #6b7280;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115;
+    --fg: #e6e8ec;
+    --muted: #9aa1ac;
+    --card: #171a21;
+    --border: #2a2f3a;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+main { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
+header h1 { font-size: 22px; margin: 0 0 4px; }
+.sub { color: var(--muted); margin: 0 0 18px; }
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+h2 { font-size: 15px; margin: 0 0 12px; }
+.row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+button {
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--fg);
+  border-radius: 8px;
+  padding: 6px 14px;
+  cursor: pointer;
+  font-size: 13px;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled { opacity: 0.6; cursor: default; }
+.acct { padding: 10px 0; border-top: 1px solid var(--border); }
+.acct:first-child { border-top: 0; }
+.badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; color: #fff; white-space: nowrap; }
+.badge.green { background: var(--green); }
+.badge.blue { background: var(--blue); }
+.badge.red { background: var(--red); }
+.badge.gray { background: var(--gray); }
+.small { font-size: 12px; }
+.muted { color: var(--muted); }
+form label { display: block; margin-bottom: 10px; font-size: 13px; }
+form input[type="text"], form input[type="number"] {
+  margin-left: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  width: 120px;
+}
+.actions { display: flex; align-items: center; gap: 12px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 12px; }
