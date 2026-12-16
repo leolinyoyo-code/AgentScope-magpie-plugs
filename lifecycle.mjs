@@ -8,7 +8,16 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
 export const PLUGIN_NAME = "agentscope-tasks"
+export const PACKAGE_NAME = "magpie-agentscope-tasks"
 export const DEFAULT_PORT = 4391
+
+// plugins.json 里本插件的 spec 可能是 github:owner/AgentScope-magpie-plugs、
+// 本地路径 /tmp/AgentScope-magpie-plugs，或 npm 包名 magpie-agentscope-tasks——
+// 统一按「spec 里含 agentscope-tasks 或 agentscope-magpie-plugs」识别（忽略大小写）。
+export function isOurSpec(spec) {
+  const s = String(spec ?? "").toLowerCase()
+  return s.includes(PLUGIN_NAME) || s.includes("agentscope-magpie-plugs") || s.includes(PACKAGE_NAME)
+}
 const SPAWN_BUDGET_MS = 8000
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -158,7 +167,7 @@ function isPluginDisabledInConfig(cfgDir) {
   try {
     const raw = JSON.parse(readTextSync(join(cfgDir, "plugins.json")) ?? "null")
     if (!raw || !Array.isArray(raw.plugins)) return false
-    return raw.plugins.some((x) => String(x?.spec ?? "").includes(PLUGIN_NAME) && x?.off === true)
+    return raw.plugins.some((x) => isOurSpec(x?.spec) && x?.off === true)
   } catch {
     return false
   }

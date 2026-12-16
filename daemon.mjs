@@ -29,6 +29,7 @@ import { runCheckin, readRunnerOptions } from "./engine/runner.mjs"
 import {
   DEFAULT_PORT,
   PLUGIN_NAME,
+  isOurSpec,
   formatHttpHost,
   pidAlive,
   probeDaemon,
@@ -523,7 +524,7 @@ export async function startDaemon(opts = {}) {
       if (readControl(stateDir).desired === "off") return shutdown("control.json desired=off")
       const raw = readJson(join(cfgDir, "plugins.json"), null)
       if (raw && Array.isArray(raw.plugins)) {
-        const mine = raw.plugins.filter((x) => String(x?.spec ?? "").includes(PLUGIN_NAME))
+        const mine = raw.plugins.filter((x) => isOurSpec(x?.spec))
         if (mine.some((x) => x.off === true)) return shutdown("插件在 magpie 里已关闭")
         if (managed && !mine.length) return shutdown("插件已从 magpie 移除")
       }
