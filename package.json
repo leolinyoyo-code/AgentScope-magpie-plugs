@@ -1,16 +1,13 @@
 {
   "name": "magpie-agentscope-tasks",
-  "version": "0.1.0",
-  "description": "AgentScope Platform 每日签到自动化：复用 magpie 已登录账号，定时触发每日登录（贡献值 +1）、自动领活动礼包、按阈值自动兑换 Credits；本地看板 + MCP 工具。",
+  "version": "0.2.0",
+  "description": "AgentScope Platform 每日签到自动化：复用 magpie 已登录账号，定时触发每日登录（贡献值 +1）、自动领活动礼包、按阈值自动兑换 Credits；插件页直接操作 + MCP 工具。",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
   "files": [
     "index.mjs",
-    "daemon.mjs",
-    "lifecycle.mjs",
     "engine",
-    "dashboard",
     "page",
     "README.md"
   ],
@@ -29,16 +26,11 @@
     "node": ">=22.19.0"
   },
   "magpie": {
-    "maxConcurrency": 1,
     "page": {
       "title": "AgentScope 每日签到",
       "file": "page/index.html",
       "titles": { "zh": "AgentScope 每日签到", "en": "AgentScope Daily Check-in" }
     },
-    "permissions": [],
-    "options": {
-      "port": "",
-      "listenAddress": ""
-    }
+    "permissions": []
   }
 }

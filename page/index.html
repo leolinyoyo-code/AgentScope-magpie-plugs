@@ -12,22 +12,35 @@
   <main>
     <header>
       <h1>AgentScope 每日签到</h1>
-      <p class="sub">复用 magpie 已登录的 AgentScope 账号：每天定时登录触发「每日登录 +1 贡献值」，自动领活动礼包，贡献值达到阈值自动兑换 Credits。</p>
+      <p class="sub" id="subtitle">正在读取状态…</p>
     </header>
 
     <section class="card">
-      <h2>独立看板</h2>
-      <p class="small">账号状态、今日签到结果、设置和历史都在本地看板里（默认端口 <code>4391</code>，可用插件选项 <code>port</code> 修改）。</p>
-      <p class="small"><code id="dashUrl">http://127.0.0.1:4391/</code></p>
+      <div class="row-between">
+        <h2>账号</h2>
+        <button id="runBtn" class="primary" type="button">立即签到</button>
+      </div>
+      <div id="accounts"><p class="muted small">加载中…</p></div>
+      <p class="small muted" id="msg"></p>
     </section>
 
     <section class="card">
-      <h2>使用说明</h2>
-      <ul class="small">
-        <li>不声明 provider：不碰模型与对话链路，只读 <code>plugin-auth.json</code> 里的 <code>agentscope*</code> 账号。</li>
-        <li>每天北京时间 09:00（可在看板里改）对每个账号签到一次；也可在看板点「立即签到」或让 Agent 调 <code>agentscope_tasks_run</code>。</li>
-        <li>回写轮换后的 token 走原子写 + 写前复查，不会覆盖其它 provider / 其它账号。</li>
-      </ul>
+      <h2>设置</h2>
+      <form id="settingsForm">
+        <label><input type="checkbox" id="enabled"> 开启每日定时签到</label>
+        <label>每天签到时间（北京时间）<input type="text" id="at" placeholder="09:00"></label>
+        <label>兑换阈值（可兑换贡献值 ≥ 该值时自动兑换）<input type="number" id="redeemThreshold" min="1" step="1"></label>
+        <label><input type="checkbox" id="autoRedeem"> 自动兑换 Credits</label>
+        <label><input type="checkbox" id="autoClaimCampaigns"> 自动领取活动礼包</label>
+        <div class="actions">
+          <button type="submit" class="primary">保存设置</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>最近记录</h2>
+      <div id="history"><p class="muted small">—</p></div>
     </section>
   </main>
 </body>

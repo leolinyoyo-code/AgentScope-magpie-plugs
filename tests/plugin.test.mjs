@@ -8,7 +8,7 @@ import { createApi, beijingDayKey, beijingClock } from "../engine/api.mjs"
 import { loadAccounts, publicAccount, isAgentscopeKey } from "../engine/accounts.mjs"
 import { saveAccountTokens, backupAuthFile } from "../engine/store.mjs"
 import { runCheckin, readRunnerOptions, makeSession } from "../engine/runner.mjs"
-import { normalizeSettings, isDue } from "../daemon.mjs"
+import { normalizeSettings, isDue } from "../engine/schedule.mjs"
 
 const NOW = Date.UTC(2026, 11, 16, 9, 0, 0) // 北京 2026-12-16 17:00
 const TODAY = "2026-12-16"

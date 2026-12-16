@@ -9,11 +9,7 @@
 3. 自动领取所有可领取的活动礼包（如 1024 程序员节 Credits 礼包）
 4. 可兑换贡献值达到阈值时自动兑换成 Credits（**10 贡献值 = 100 Credits**，单次 10~5000）
 
-并提供本地看板、北京时间排程与 MCP 智能体工具。
-
-> 设计参考 [jichie/magpie-workbuddy-tasks](https://github.com/jichie/magpie-workbuddy-tasks)：
-> **不声明 provider**，不碰模型与对话链路，只做可信自动化；凭据只读 `plugin-auth.json`，
-> 回写 token 用原子写 + 写前复查，不会覆盖其它 provider / 其它账号。
+**不起 HTTP 服务、不声明 provider**：定时器跑在 magpie 插件宿主进程里，页面直接读写插件自己的状态文件。
 
 ## 安装
 
@@ -41,24 +37,19 @@ magpie 里已经登录过至少一个 AgentScope 账号。账号条目形如：
 
 本插件只读取 `agentscope` 与 `agentscope#*` 这些键，其它 provider 的条目一律不动。
 
-## 看板
+## 插件页面（直接在 magpie 里操作）
 
-默认 `http://127.0.0.1:4391/`（只绑回环，无鉴权，靠网络边界）。
-可用插件选项改端口：
+点开插件页即可看到：每个账号今天是否已签到、Credits 余额、可兑换贡献值、最近记录，
+可点「立即签到」，可改排程时间 / 兑换阈值 / 自动兑换 / 自动领礼包。
 
-```bash
-magpie plugin options magpie-agentscope-tasks '{"port":"4391","listenAddress":""}'
-```
-
-看板里可以：
-- 看每个账号今天是否已签到、Credits 余额、可兑换贡献值
-- 点「立即签到」手动跑一轮
-- 改排程时间（北京时间 HH:MM）、兑换阈值、是否自动兑换 / 自动领礼包
-- 看最近签到记录
+页面跑在 magpie 的沙盒 iframe 里（不能 fetch），所以状态通过宿主写出的
+`page/state.js`（`window.__AGENTSCOPE_TASKS_STATE__ = {...}`）每 3 秒读一次；
+按钮和设置通过 `magpie.options.set` 写 `options.cmd`，宿主每 2 秒轮询 `plugins.json` 后执行。
 
 ## 定时签到
 
-守护进程每 30 秒检查一次：到了北京时间 `settings.at`（默认 `09:00`）且当天还没成功跑过，就对每个账号依次签到（账号之间间隔 `gapMs`，默认 1500ms）。
+宿主进程每 2 秒 tick 一次：北京时间过了 `settings.at`（默认 `09:00`）且当天还没成功跑过，
+就对每个账号依次签到（账号之间间隔 `gapMs`，默认 1500ms）。
 当天已成功签到过的账号不会重复跑（重启也不重跑）；失败的账号当天再触发会重试。
 
 设置文件：`<magpie配置目录>/agentscope-tasks/state/settings.json`
@@ -106,31 +97,21 @@ magpie plugin options magpie-agentscope-tasks '{"port":"4391","listenAddress":""
 ## 目录结构
 
 ```
-index.mjs          插件入口：tool 钩子 + 守护进程生命周期（不声明 provider）
-daemon.mjs         本地守护进程：HTTP API + 看板静态页 + 每日排程
-lifecycle.mjs      ensureDaemon / shutdownDaemon / 状态目录 / 健康探测
-engine/api.mjs     AgentScope 平台 HTTP 客户端
-engine/accounts.mjs 只读 plugin-auth.json 的 agentscope* 账号
-engine/store.mjs   plugin-auth.json 原子回写（只改 token 字段，写前复查）
-engine/runner.mjs  单账号签到执行器（登录 / 核对 / 领礼包 / 兑换）
-dashboard/         独立看板（index.html / app.js / style.css）
-page/              magpie 插件入口卡（沙箱 iframe）
-tests/             node --test 单元测试
+index.mjs            插件入口：工具钩子 + 2s tick（排程 + 页面命令）+ 页面状态发布
+engine/api.mjs       AgentScope 平台 HTTP 客户端
+engine/accounts.mjs  只读 plugin-auth.json 的 agentscope* 账号
+engine/store.mjs     plugin-auth.json 原子回写（只改 token 字段，写前复查）
+engine/runner.mjs    单账号签到执行器（登录 / 核对 / 领礼包 / 兑换）
+engine/schedule.mjs  设置归一化 + 北京时间排程判断
+engine/state.mjs     状态目录 / plugins.json 选项读取 / page/state.js 发布
+page/                magpie 插件页（index.html / app.js / style.css）
+tests/               node --test 单元测试
 ```
 
 ## 开发 / 测试
 
 ```bash
 node --test tests/*.test.mjs
-```
-
-沙箱冒烟（用假账号，不碰真实凭据）：
-
-```bash
-mkdir -p /tmp/ag/cfg /tmp/ag/state
-echo '{"agentscope":{"accountId":"a@x.com","email":"a@x.com","password":"p","access":"","refresh":""}}' > /tmp/ag/cfg/plugin-auth.json
-node daemon.mjs --cfg /tmp/ag/cfg --state /tmp/ag/state --port 4391
-curl http://127.0.0.1:4391/api/state
 ```
 
 ## License

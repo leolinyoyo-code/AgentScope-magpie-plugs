@@ -1,24 +1,39 @@
-// AgentScope 每日签到插件入口
+// AgentScope 每日签到插件入口（不声明 provider，不起 HTTP 服务）
 //
-// 设计参考 magpie-workbuddy-tasks：
-//   - 不声明 provider / auth：不碰模型与对话链路，只复用 magpie 已登录的 agentscope 账号
-//   - tool 钩子：MCP 工具（状态 / 立即签到 / 历史 / 改设置）
-//   - 生命周期：插件被加载时 ensureDaemon() 拉起本地守护进程（每天北京时间定时签到）
-//   - 页面：package.json 的 magpie.page 提供入口卡，看板在守护进程端口（默认 4391）
+// 结构：
+//   - 插件宿主（magpie 的 Bun 进程）里跑一个 2 秒的轻量轮询（timer.unref，不阻塞 CLI）：
+//       1) 每隔一会儿看是否到了北京时间 settings.at，到了且今天没跑过 → 对每个账号签到
+//       2) 读 plugins.json 里本插件的选项，看页面是否写入了「命令」（options.cmd）
+//   - tools（MCP）：status / run / history / settings，直接调本进程里的函数，不走网络
+//   - 页面（page/index.html）：沙盒 iframe 不能 fetch，所以读宿主写出的 page/state.js
+//     （window.__AGENTSCOPE_TASKS_STATE__），按钮通过 magpie.options.set 写 cmd 回来
+//
+// 账号来自 plugin-auth.json 的 agentscope* 条目（只读），回写 token 走 store 的
+// 原子写 + 写前复查。
 
-import { dirname } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+
+import { createApi, beijingDayKey, beijingClock } from "./engine/api.mjs"
+import { loadAccounts } from "./engine/accounts.mjs"
+import { saveAccountTokens } from "./engine/store.mjs"
+import { runCheckin } from "./engine/runner.mjs"
+import { normalizeSettings, isDue } from "./engine/schedule.mjs"
 import {
-  DEFAULT_PORT,
-  ensureDaemon,
-  probeDaemon,
-  readDaemonInfo,
+  PACKAGE_NAME,
+  PLUGIN_DIR_NAME,
+  isOurSpec,
+  publishPageState,
+  readJsonFile,
+  readPluginOptions,
   resolveCfgDir,
   stateDirFor,
-} from "./lifecycle.mjs"
+  writeJsonFile,
+} from "./engine/state.mjs"
 
-const VERSION = "0.1.0"
+const VERSION = "0.2.0"
 const TOOL_PREFIX = "agentscope_tasks"
+const TICK_MS = 2000
 
 function hereDir() {
   try {
@@ -28,49 +43,8 @@ function hereDir() {
   }
 }
 
-const short = (e) => String(e?.message ?? e).slice(0, 180)
-
-async function importPluginSdk(timeoutMs = 6000) {
-  let timer = null
-  const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve({ ok: false, why: "加载 @opencode-ai/plugin 超时" }), timeoutMs)
-  })
-  const load = Promise.resolve()
-    .then(() => import("@opencode-ai/plugin"))
-    .then((mod) => ({ ok: true, mod }))
-    .catch((e) => ({ ok: false, why: `加载 @opencode-ai/plugin 失败：${short(e)}` }))
-  try {
-    return await Promise.race([load, timeout])
-  } finally {
-    if (timer) clearTimeout(timer)
-  }
-}
-
-function makeClient(getInfo) {
-  const call = async (method, path, body, timeoutMs = 60000, signal) => {
-    const info = await getInfo()
-    if (!info?.port) throw Object.assign(new Error("守护进程未运行"), { code: "AG_NO_DAEMON" })
-    const host = info.host === "0.0.0.0" || info.host === "::" ? "127.0.0.1" : info.host || "127.0.0.1"
-    const hh = String(host).includes(":") ? `[${host}]` : host
-    const signals = [AbortSignal.timeout(timeoutMs)]
-    if (signal) signals.push(signal)
-    const res = await fetch(`http://${hh}:${info.port}${path}`, {
-      method,
-      headers: {
-        ...(info.key ? { authorization: `Bearer ${info.key}` } : {}),
-        ...(body !== undefined ? { "content-type": "application/json" } : {}),
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: typeof AbortSignal.any === "function" ? AbortSignal.any(signals) : signals[0],
-    })
-    let data = null
-    try {
-      data = await res.json()
-    } catch {}
-    return { status: res.status, ok: res.ok, data }
-  }
-  return { call }
-}
+const short = (e) => String(e?.message ?? e).replace(/\s+/g, " ").slice(0, 200)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function fmtState(s) {
   const lines = []
@@ -108,81 +82,266 @@ function fmtResults(r) {
   return lines.join("\n")
 }
 
+// ---- 运行时（每个插件宿主进程一份；用 globalThis 防止同一进程里重复起 timer）----
+
+const RUNTIME_KEY = Symbol.for("magpie.agentscope-tasks.runtime")
+
+function getRuntime({ cfgDir, pluginDir, api, log }) {
+  const existing = globalThis[RUNTIME_KEY]
+  if (existing && existing.cfgDir === cfgDir) return existing
+
+  const stateDir = stateDirFor(cfgDir)
+  const settingsFile = join(stateDir, "settings.json")
+  const historyFile = join(stateDir, "history.json")
+  const ledgerFile = join(stateDir, "ledger.json")
+  const cmdFile = join(stateDir, "cmd.json")
+
+  let settings = normalizeSettings(readJsonFile(settingsFile, {}))
+  let history = readJsonFile(historyFile, [])
+  if (!Array.isArray(history)) history = []
+  let ledger = readJsonFile(ledgerFile, {})
+  if (!ledger || typeof ledger !== "object" || Array.isArray(ledger)) ledger = {}
+  let lastScheduledDay = null
+  let running = null
+  let stopped = false
+
+  const saveSettings = () => writeJsonFile(settingsFile, settings)
+  const saveHistory = () => writeJsonFile(historyFile, history.slice(-500))
+  const saveLedger = () => writeJsonFile(ledgerFile, ledger)
+
+  const saveTokensFor = (acctKey) => async (acct) => {
+    const res = saveAccountTokens(cfgDir, acctKey, {
+      access: acct.access,
+      refresh: acct.refresh,
+      expires: acct.expires,
+    })
+    if (!res.ok) log(`[store] 回写 ${acctKey} token 失败：${res.error}`)
+  }
+
+  function snapshot() {
+    const loaded = loadAccounts(cfgDir)
+    const accounts = loaded.accounts.map((a) => ({
+      acctKey: a.acctKey,
+      accountId: a.accountId,
+      email: a.email,
+      username: a.username,
+      uid: a.uid,
+      hasPassword: a.hasPassword,
+      today: ledger[a.acctKey] || null,
+      last: [...history].reverse().find((h) => h.acctKey === a.acctKey) || null,
+    }))
+    return {
+      ok: true,
+      name: PLUGIN_DIR_NAME,
+      version: VERSION,
+      updatedAt: new Date().toISOString(),
+      beijingTime: beijingClock(),
+      today: beijingDayKey(),
+      settings,
+      accounts,
+      accountsError: loaded.ok ? null : loaded.error,
+      running: Boolean(running),
+      history: history.slice(-30).reverse(),
+    }
+  }
+
+  function publish() {
+    publishPageState(pluginDir, snapshot())
+  }
+
+  async function runAll({ trigger = "manual", only = null } = {}) {
+    if (running) return running
+    const p = (async () => {
+      const loaded = loadAccounts(cfgDir)
+      if (!loaded.ok) return { ok: false, error: loaded.error, results: [] }
+      const accounts = only ? loaded.accounts.filter((a) => a.acctKey === only) : loaded.accounts
+      const results = []
+      for (let i = 0; i < accounts.length; i++) {
+        const acct = accounts[i]
+        if (i > 0 && settings.gapMs > 0) await sleep(settings.gapMs)
+        let r
+        try {
+          r = await runCheckin(acct, {
+            api,
+            saveTokens: saveTokensFor(acct.acctKey),
+            options: {
+              redeemThreshold: settings.redeemThreshold,
+              autoRedeem: settings.autoRedeem,
+              autoClaimCampaigns: settings.autoClaimCampaigns,
+            },
+          })
+        } catch (e) {
+          r = {
+            acctKey: acct.acctKey,
+            accountId: acct.accountId,
+            dayKey: beijingDayKey(),
+            outcome: "failed",
+            credit: 0,
+            message: short(e),
+          }
+        }
+        results.push(r)
+        history.push({ ...r, at: new Date().toISOString(), trigger })
+        if (r.outcome === "claimed" || r.outcome === "done") {
+          ledger[r.acctKey] = {
+            dayKey: r.dayKey,
+            outcome: r.outcome,
+            credit: r.credit || 0,
+            balance: r.after?.balance ?? r.before?.balance ?? null,
+            redeemable: r.after?.redeemable ?? r.before?.redeemable ?? null,
+            message: r.message,
+            at: new Date().toISOString(),
+          }
+        } else {
+          ledger[r.acctKey] = {
+            ...(ledger[r.acctKey] || {}),
+            dayKey: r.dayKey,
+            outcome: "failed",
+            message: r.message,
+            at: new Date().toISOString(),
+          }
+        }
+        log(`[checkin] ${acct.acctKey} ${r.outcome}：${r.message}`)
+      }
+      saveHistory()
+      saveLedger()
+      publish()
+      return { ok: true, results, at: new Date().toISOString(), trigger }
+    })()
+    running = p.finally(() => {
+      running = null
+      publish()
+    })
+    publish()
+    return running
+  }
+
+  function applySettings(patch) {
+    settings = normalizeSettings({ ...settings, ...(patch || {}) })
+    saveSettings()
+    publish()
+    return settings
+  }
+
+  function handleCmd(options) {
+    const cmd = options && typeof options === "object" ? options.cmd : null
+    if (!cmd || typeof cmd !== "object" || !cmd.id) return
+    const last = readJsonFile(cmdFile, {})
+    if (last && last.id === cmd.id) return
+    writeJsonFile(cmdFile, { id: cmd.id, action: cmd.action || "", at: new Date().toISOString() })
+    log(`[cmd] ${cmd.id} ${cmd.action || ""}`)
+    if (cmd.action === "run") {
+      runAll({ trigger: "page", only: typeof cmd.acctKey === "string" ? cmd.acctKey : null }).catch((e) =>
+        log("[cmd] run failed: " + short(e))
+      )
+    } else if (cmd.action === "settings" && cmd.settings && typeof cmd.settings === "object") {
+      applySettings(cmd.settings)
+    }
+  }
+
+  function tick() {
+    if (stopped) return
+    try {
+      // 页面写入的命令（plugins.json 的 options.cmd）
+      try {
+        const opts = readPluginOptions(cfgDir)
+        if (opts) handleCmd(opts)
+      } catch {}
+
+      // 定时签到：当天是否成功跑过（看 ledger）或内存里记过
+      const today = beijingDayKey()
+      const doneToday = Object.values(ledger).some((e) => e && e.dayKey === today && e.outcome !== "failed")
+      if (lastScheduledDay === today) return
+      if (doneToday) {
+        lastScheduledDay = today
+        return
+      }
+      if (!isDue(settings, Date.now(), lastScheduledDay)) return
+      lastScheduledDay = today
+      log(`[scheduler] 到达 ${settings.at}（北京），开始每日签到`)
+      runAll({ trigger: "schedule" }).catch((e) => log("[scheduler] " + short(e)))
+    } catch (e) {
+      log("[tick] " + short(e))
+    }
+  }
+
+  const runtime = {
+    cfgDir,
+    pluginDir,
+    stateDir,
+    settingsFile,
+    historyFile,
+    ledgerFile,
+    cmdFile,
+    runAll,
+    applySettings,
+    snapshot,
+    publish,
+    tick,
+    get settings() {
+      return settings
+    },
+    get history() {
+      return history
+    },
+    get stopped() {
+      return stopped
+    },
+    stop() {
+      stopped = true
+      clearInterval(timer)
+    },
+    _setSettingsForTest(v) {
+      settings = normalizeSettings(v)
+    },
+  }
+
+  const timer = setInterval(tick, TICK_MS)
+  timer.unref?.()
+  runtime.timer = timer
+
+  // 首轮：发布一次状态，并检查是否需要补跑或处理残留命令
+  publish()
+  setTimeout(tick, 50).unref?.()
+
+  globalThis[RUNTIME_KEY] = runtime
+  return runtime
+}
+
+// ---- 插件函数 ----------------------------------------------------------------
+
 export default async function AgentscopeTasksPlugin(input, options) {
   const cfgDir = input?.directory || input?.worktree || resolveCfgDir(process.env) || null
-  const dir = hereDir()
-  const stateDir = cfgDir ? stateDirFor(cfgDir) : null
-
   const log = (...a) => {
     try {
       input?.client?.app?.log?.({ body: { service: "agentscope-tasks", level: "info", message: a.join(" ") } })
     } catch {}
   }
-
-  const portOpt = Number(options?.port) > 0 && Number(options?.port) < 65536 ? Number(options.port) : DEFAULT_PORT
-  const listenAddress = typeof options?.listenAddress === "string" ? options.listenAddress.trim() : ""
-
-  let ensuring = null
-  let lastInfo = null
-  const ensureOnce = (budgetMs) => {
-    if (ensuring) return ensuring
-    ensuring = ensureDaemon({
-      cfgDir,
-      pluginDir: dir,
-      log,
-      ...(budgetMs ? { budgetMs } : {}),
-      addr: listenAddress,
-      port: portOpt,
-      version: VERSION,
-    })
-      .then((r) => {
-        lastInfo = r?.info ?? null
-        if (r?.error) log("守护进程：" + r.error)
-        else if (r?.info) log(`守护进程就绪：${r.info.host}:${r.info.port}`)
-        return r
-      })
-      .catch((e) => {
-        lastInfo = null
-        return { info: null, error: short(e) }
-      })
-      .finally(() => {
-        ensuring = null
-      })
-    return ensuring
+  if (!cfgDir) {
+    log("无法定位 magpie 配置目录，签到插件未启用")
+    return {}
   }
 
-  const boot = ensureOnce()
-  let watchdog = null
-  const scheduleWatchdog = () => {
-    watchdog = setTimeout(() => {
-      ensureOnce()
-        .catch(() => {})
-        .finally(scheduleWatchdog)
-    }, 60000)
-    watchdog.unref?.()
-  }
-  boot.then(() => scheduleWatchdog())
-  process.once("exit", () => {
-    if (watchdog) clearTimeout(watchdog)
-  })
+  const pluginDir = hereDir()
+  const api = createApi()
+  const runtime = getRuntime({ cfgDir, pluginDir, api, log })
 
-  const resolveInfo = async () => {
-    await boot
-    if (lastInfo && stateDir) {
-      const disk = readDaemonInfo(stateDir)
-      if (disk && disk.pid && disk.port) return disk
+  // 首次用这次加载拿到的 options 也处理一遍命令（万一 tick 还没跑到）
+  try {
+    const cmd = options && typeof options === "object" ? options.cmd : null
+    if (cmd && typeof cmd === "object" && cmd.id) {
+      const last = readJsonFile(runtime.cmdFile, {})
+      if (!last || last.id !== cmd.id) {
+        writeJsonFile(runtime.cmdFile, { id: cmd.id, action: cmd.action || "", at: new Date().toISOString() })
+        if (cmd.action === "run") runtime.runAll({ trigger: "page", only: cmd.acctKey || null }).catch(() => {})
+        else if (cmd.action === "settings" && cmd.settings) runtime.applySettings(cmd.settings)
+      }
     }
-    if (lastInfo) return lastInfo
-    const r = await ensureOnce(3000)
-    return r?.info ?? null
-  }
-  const client = makeClient(resolveInfo)
+  } catch {}
 
   let toolHook
   try {
-    const sdkRes = await importPluginSdk()
-    const sdk = sdkRes.mod
-    if (!sdkRes.ok) log(sdkRes.why)
+    const sdk = await import("@opencode-ai/plugin").catch(() => null)
     const tool = sdk?.tool
     const schema = tool?.schema
     if (typeof tool === "function" && schema) {
@@ -191,13 +350,7 @@ export default async function AgentscopeTasksPlugin(input, options) {
           description: "查看 AgentScope 每日签到插件状态：已登录账号、今天是否已签到、余额、排程设置。",
           args: {},
           async execute() {
-            try {
-              const r = await client.call("GET", "/api/state", undefined, 10000)
-              if (!r.ok) return `读取状态失败（HTTP ${r.status}）`
-              return fmtState(r.data)
-            } catch (e) {
-              return `读取状态失败：${short(e)}`
-            }
+            return fmtState(runtime.snapshot())
           },
         }),
         [`${TOOL_PREFIX}_run`]: tool({
@@ -207,11 +360,12 @@ export default async function AgentscopeTasksPlugin(input, options) {
           },
           async execute(args) {
             try {
-              const body = args?.acctKey ? { acctKey: String(args.acctKey) } : {}
-              const r = await client.call("POST", "/api/run", body, 55000)
-              if (r.status === 409) return "已有签到批次在运行，稍后再试。"
-              if (!r.ok) return `执行失败：${r.data?.error ?? `HTTP ${r.status}`}`
-              return fmtResults(r.data)
+              const r = await runtime.runAll({
+                trigger: "tool",
+                only: args?.acctKey ? String(args.acctKey) : null,
+              })
+              if (!r.ok) return `执行失败：${r.error}`
+              return fmtResults(r)
             } catch (e) {
               return `执行失败：${short(e)}`
             }
@@ -221,22 +375,18 @@ export default async function AgentscopeTasksPlugin(input, options) {
           description: "查看 AgentScope 每日签到的历史记录（最近若干条）。",
           args: {},
           async execute() {
-            try {
-              const r = await client.call("GET", "/api/history", undefined, 10000)
-              if (!r.ok) return `读取失败（HTTP ${r.status}）`
-              const rows = r.data?.history ?? []
-              if (!rows.length) return "还没有签到记录。"
-              return rows
-                .slice(0, 15)
-                .map((x) => `${x.at} ${x.accountId} ${x.outcome} ${x.message}`)
-                .join("\n")
-            } catch (e) {
-              return `读取失败：${short(e)}`
-            }
+            const rows = runtime.history
+            if (!rows.length) return "还没有签到记录。"
+            return rows
+              .slice(-15)
+              .reverse()
+              .map((x) => `${x.at} ${x.accountId} ${x.outcome} ${x.message}`)
+              .join("\n")
           },
         }),
         [`${TOOL_PREFIX}_settings`]: tool({
-          description: "查看或修改 AgentScope 签到设置：enabled、at（北京时间 HH:MM）、redeemThreshold、autoRedeem、autoClaimCampaigns、gapMs。",
+          description:
+            "查看或修改 AgentScope 签到设置：enabled、at（北京时间 HH:MM）、redeemThreshold、autoRedeem、autoClaimCampaigns、gapMs。",
           args: {
             enabled: schema.boolean().optional().describe("是否开启每日定时签到"),
             at: schema.string().optional().describe("每天签到时间，北京时间 HH:MM"),
@@ -246,13 +396,12 @@ export default async function AgentscopeTasksPlugin(input, options) {
           },
           async execute(args) {
             try {
-              const body = {}
+              const patch = {}
               for (const k of ["enabled", "at", "redeemThreshold", "autoRedeem", "autoClaimCampaigns"]) {
-                if (args && args[k] !== undefined) body[k] = args[k]
+                if (args && args[k] !== undefined) patch[k] = args[k]
               }
-              const r = await client.call("POST", "/api/settings", body, 10000)
-              if (!r.ok) return `设置失败：${r.data?.error ?? `HTTP ${r.status}`}`
-              return `设置已更新：${JSON.stringify(r.data.settings)}`
+              if (Object.keys(patch).length) runtime.applySettings(patch)
+              return `当前设置：${JSON.stringify(runtime.settings)}`
             } catch (e) {
               return `设置失败：${short(e)}`
             }
@@ -274,14 +423,17 @@ export default async function AgentscopeTasksPlugin(input, options) {
 export const _internal = {
   VERSION,
   TOOL_PREFIX,
-  DEFAULT_PORT,
-  ensureDaemon,
-  probeDaemon,
-  readDaemonInfo,
-  stateDirFor,
-  resolveCfgDir,
-  makeClient,
   fmtState,
   fmtResults,
   hereDir,
+  isOurSpec,
+  resolveCfgDir,
+  stateDirFor,
+  readPluginOptions,
+  publishPageState,
+  normalizeSettings,
+  isDue,
+  PACKAGE_NAME,
+  PLUGIN_DIR_NAME,
+  RUNTIME_KEY,
 }
